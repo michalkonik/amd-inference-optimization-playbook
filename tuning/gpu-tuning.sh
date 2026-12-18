@@ -10,6 +10,8 @@ set -u
 MODE=${1:-status}
 SYS=${SYS:-/sys}                                     # override only for testing
 POWER_W=250                                          # allowed 210..300 W on this card
+MCLK_MHZ=1350                                        # safe GDDR6 OC (+7.2% BW, bit-exact verified on all 4 cards)
+VDDGFX_MV=-40                                        # mild RDNA4 undervolt (higher sustained SCLK, lower heat)
 CURVE=("55 15" "65 30" "75 55" "82 80" "90 100")      # hotspot temp C -> fan %
 EXPECTED=4                                           # number of R9700 cards in the machine
 DEV_ID=0x7551                                        # PCI device id of the R9700
@@ -58,6 +60,26 @@ for dev in "${CARDS[@]}"; do
   (( uw > max )) && uw=$max
   log "  power limit now $(( $(cat "$h/power1_cap") / 1000000 )) W, target $((uw / 1000000)) W (range $((min/1000000))-$((max/1000000)) W)"
   [ "$MODE" = status ] || put "$uw" "$h/power1_cap"
+
+  # ---- power profile COMPUTE (added 27 X 2026) ----
+  # Keeps clocks up between short GPU kernels. Measured +9 % decode on Qwen3.8-Flash-Next (32.6 -> 35.5 tok/s),
+  # which runs ~3,400 tiny kernels per token. Requires performance level "manual" (power limit and fan curve still apply).
+  pidx=$(awk '/COMPUTE/ {print $1; exit}' "$dev/pp_power_profile_mode")
+  if [ -n "$pidx" ]; then
+    log "  power profile now: $(awk '/\*/ {print $2; exit}' "$dev/pp_power_profile_mode"), target COMPUTE (index $pidx)"
+    [ "$MODE" = status ] || { put manual "$dev/power_dpm_force_performance_level"; put "$pidx" "$dev/pp_power_profile_mode"; }
+  fi
+
+  # ---- OverDrive MCLK + undervolt (added 18 XII 2026) ----
+  od=$dev/pp_od_clk_voltage
+  if [ -e "$od" ]; then
+    log "  overdrive target: MCLK=${MCLK_MHZ} MHz, VDDGFX_OFFSET=${VDDGFX_MV} mV"
+    if [ "$MODE" != status ]; then
+      put "m 1 $MCLK_MHZ" "$od"
+      put "vo $VDDGFX_MV" "$od"
+      put "c" "$od"
+    fi
+  fi
 
   # ---- fan curve (needs amdgpu.ppfeaturemask with bit 0x4000 = overdrive) ----
   fc=$dev/gpu_od/fan_ctrl/fan_curve
