@@ -103,3 +103,12 @@ Filter by tag: `grep "#p2p" ledger/hypotheses.md`
 - **Measurement:** `GGML_VK_VISIBLE_DEVICES=3,4` put half of `gemma-4-26b-a4b-pool` on `VK4` (Ryzen iGPU) → `10 tok/s`, 36 s load. Fixing to `0,3` (= HIP `1,3`) jumped to **`100 tok/s` (10×)** and 9 s load.
 - **Why:** Vulkan RADV enumerates PCIe devices in a different order than ROCm/HIP. Always map by PCIe bus ID.
 - **Revisit when:** After any BIOS change or physical GPU move.
+
+## H-15 · `DS4_INDEX_TC_GFX12=1` (RDNA 4 WMMA Indexer) + 256k FP4 KV Scaling on `maya-ds4`
+- **Tags:** `#rdna4` `#rocm` `#tp4` `#wmma` `#long-context` `#kv-cache`
+- **Verdict:** **CONFIRMED (Keep both)**
+- **Measurement:** On 4× R9700 (`gfx1201`, vendor sampling, `bench.py --n 1`):
+  - Raising `--max-context` from `65536` → **`262144`** (4× context) grew KV cache from `15.0` → **`58.1 MiB/GPU`** (+43 MiB/GPU), kept `0 MB` GTT spillover, `14,191 / 15,360` experts in VRAM, and identical `45 s` load (`chat x1` `92.3 → 90.4`, `code16k x1` `104.8 → 108.9 tok/s`, prefill `793 → 728 pp/s`).
+  - Enabling **`DS4_INDEX_TC_GFX12=1`** on top of 256k lifted `chat x1` `90.4 → 97.5 tok/s` (**+7.9%**), `code16k x1` `108.9 → 123.4 tok/s` (**+13.3%**), and 11.5k-token prefill `728 → 800 pp/s` (**+9.9%**), beating even the 64k baseline while providing 256k context.
+- **Why:** DeepSeek-V4.1 shares FP4 compressed KV across only 4 source layers (`2, 8, 14, 20`), making context scaling nearly free in VRAM. On RDNA 4 (`gfx1201`), the WMMA indexer path is opt-in (`DS4_INDEX_TC_GFX12=1`) rather than enabled by default (unlike RDNA 3), so leaving it unset falls back to the slower portable kernel.
+- **Revisit when:** Upstream Project Maya enables `DS4_INDEX_TC_GFX12` by default on `gfx12` or if testing 512k–1M context.
